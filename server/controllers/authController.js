@@ -242,6 +242,12 @@ const verifyResetOtp = async (req, res) => {
 const resetPasswordWithOtp = async (req, res) => {
   try {
     const { email, newPassword } = req.body;
+    if (!email || !newPassword || newPassword.length < 6) {
+      return res.status(400).json({
+        success: false,
+        message: 'Please provide a valid email and a new password of at least 6 characters.'
+      });
+    }
     const cleanEmail = email.toLowerCase().trim();
 
     const user = await User.findOne({ email: cleanEmail });
