@@ -50,7 +50,7 @@ const Login = () => {
     return () => document.removeEventListener('mousedown', handleOutsideClick);
   }, []);
 
-  const isAdminMode = selectedRole === 'admin' || email.toLowerCase().includes('admin');
+  const isAdminMode = selectedRole === 'admin' || email.toLowerCase().trim() === 'admin@example.com';
 
   const handleSelectSavedAccount = (account) => {
     setEmail(account.email);
