@@ -31,18 +31,9 @@ export const AuthProvider = ({ children }) => {
       if (savedUserStr) {
         try {
           const savedUser = JSON.parse(savedUserStr);
-          const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
-          
-          const matchedUser = registeredUsers.find(
-            u => u.email?.toLowerCase().trim() === savedUser?.email?.toLowerCase().trim()
-          );
+          const isJwtToken = token && token !== 'demo-token' && token !== 'reg-token' && !token.startsWith('reg-token-');
 
-          if (matchedUser) {
-            const cleanUser = { ...matchedUser };
-            delete cleanUser.password;
-            setUser(cleanUser);
-            localStorage.setItem('user', JSON.stringify(cleanUser));
-          } else if (token && token !== 'demo-token' && token !== 'reg-token') {
+          if (isJwtToken) {
             try {
               const config = { headers: { Authorization: `Bearer ${token}` } };
               const { data } = await axios.get(`${API_URL}/auth/profile`, config);
@@ -57,14 +48,29 @@ export const AuthProvider = ({ children }) => {
                 localStorage.removeItem('artisans_cart');
               }
             } catch (err) {
-              setUser(null);
-              setToken('');
-              localStorage.removeItem('user');
-              localStorage.removeItem('token');
-              localStorage.removeItem('artisans_cart');
+              if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+                setUser(null);
+                setToken('');
+                localStorage.removeItem('user');
+                localStorage.removeItem('token');
+                localStorage.removeItem('artisans_cart');
+              } else {
+                setUser(savedUser);
+              }
             }
           } else {
-            setUser(savedUser);
+            const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
+            const matchedUser = registeredUsers.find(
+              u => u && u.email?.toLowerCase().trim() === savedUser?.email?.toLowerCase().trim()
+            );
+            if (matchedUser) {
+              const cleanUser = { ...matchedUser };
+              delete cleanUser.password;
+              setUser(cleanUser);
+              localStorage.setItem('user', JSON.stringify(cleanUser));
+            } else {
+              setUser(savedUser);
+            }
           }
         } catch (e) {
           setUser(null);
@@ -101,6 +107,26 @@ export const AuthProvider = ({ children }) => {
     }, 15000);
   };
 
+  const saveLoginCredential = (email, plainPassword, role = 'buyer', name = '') => {
+    try {
+      const cleanEmail = email?.toLowerCase().trim();
+      if (!cleanEmail || !plainPassword) return;
+      const saved = JSON.parse(localStorage.getItem('artisans_saved_logins') || '[]');
+      const filtered = saved.filter(
+        (u) => u && u.email?.toLowerCase().trim() !== cleanEmail
+      );
+      filtered.unshift({
+        email: cleanEmail,
+        password: plainPassword,
+        role,
+        name
+      });
+      localStorage.setItem('artisans_saved_logins', JSON.stringify(filtered));
+    } catch (e) {
+      console.error('Saved logins sync notice:', e);
+    }
+  };
+
   const syncRegisteredUser = (userData, plainPassword) => {
     try {
       const registered = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
@@ -127,33 +153,77 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (email, password, adminPasscode = '') => {
     const cleanEmail = email.toLowerCase().trim();
-    const isAdminTarget = cleanEmail === 'admin@example.com' || cleanEmail.includes('admin');
 
-    if (isAdminTarget && adminPasscode !== 'shop_@') {
-      return { 
-        success: false, 
-        message: 'Invalid Admin Security Code! Default admin code shop_@ is required.' 
+    if (cleanEmail === 'admin@example.com' && adminPasscode !== 'shop_@') {
+      return {
+        success: false,
+        message: 'Invalid Admin Security Code! Default admin code shop_@ is required.'
       };
     }
 
     try {
       const { data } = await axios.post(`${API_URL}/auth/login`, { email: cleanEmail, password, adminPasscode });
       if (data.success && data.data) {
+        if (data.data.role === 'admin' && adminPasscode !== 'shop_@') {
+          return {
+            success: false,
+            message: 'Invalid Admin Security Code! Default admin code shop_@ is required.'
+          };
+        }
         setUser(data.data);
         setToken(data.data.token);
         localStorage.setItem('token', data.data.token);
         localStorage.setItem('user', JSON.stringify(data.data));
 
         syncRegisteredUser(data.data, password);
+        saveLoginCredential(cleanEmail, password, data.data.role, data.data.name);
 
         return { success: true, message: data.message };
       }
     } catch (error) {
       const apiMsg = error.response?.data?.message;
+      const status = error.response?.status;
+
+      // If user was previously only saved in localStorage, migrate them into MongoDB seamlessly
+      if (status === 401) {
+        const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
+        const matchedLocal = registeredUsers.find(
+          u => u && u.email?.toLowerCase().trim() === cleanEmail && u.password === password
+        );
+        if (matchedLocal) {
+          if (matchedLocal.role === 'admin' && adminPasscode !== 'shop_@') {
+            return {
+              success: false,
+              message: 'Invalid Admin Security Code! Default admin code shop_@ is required to access Admin account.'
+            };
+          }
+          try {
+            const regRes = await axios.post(`${API_URL}/auth/register`, {
+              name: matchedLocal.name || cleanEmail.split('@')[0],
+              email: cleanEmail,
+              password,
+              role: matchedLocal.role || 'buyer'
+            });
+            if (regRes.data?.success && regRes.data?.data) {
+              setUser(regRes.data.data);
+              setToken(regRes.data.data.token);
+              localStorage.setItem('token', regRes.data.data.token);
+              localStorage.setItem('user', JSON.stringify(regRes.data.data));
+              syncRegisteredUser(regRes.data.data, password);
+              saveLoginCredential(cleanEmail, password, regRes.data.data.role, regRes.data.data.name);
+              return { success: true, message: `Welcome back, ${regRes.data.data.name}!` };
+            }
+          } catch (syncErr) {
+            // Email already exists in MongoDB with a different password -> reject with original 401 message
+          }
+        }
+        return { success: false, message: apiMsg || 'Invalid email or password' };
+      }
+
       if (apiMsg) return { success: false, message: apiMsg };
     }
 
-    // Database Lookup for Registered Users (Local Fallback)
+    // Offline Fallback Lookup for Registered Users
     const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
     const matchedUser = registeredUsers.find(
       u => u && u.email?.toLowerCase().trim() === cleanEmail && u.password === password
@@ -161,9 +231,9 @@ export const AuthProvider = ({ children }) => {
 
     if (matchedUser) {
       if (matchedUser.role === 'admin' && adminPasscode !== 'shop_@') {
-        return { 
-          success: false, 
-          message: 'Invalid Admin Security Code! Default admin code shop_@ is required to access Admin account.' 
+        return {
+          success: false,
+          message: 'Invalid Admin Security Code! Default admin code shop_@ is required to access Admin account.'
         };
       }
 
@@ -173,13 +243,14 @@ export const AuthProvider = ({ children }) => {
       setToken(userPayload.token || 'reg-token');
       localStorage.setItem('token', userPayload.token || 'reg-token');
       localStorage.setItem('user', JSON.stringify(userPayload));
+      saveLoginCredential(cleanEmail, password, userPayload.role, userPayload.name);
 
       return { success: true, message: `Welcome back, ${userPayload.name}! Signed in as ${userPayload.role.toUpperCase()}.` };
     }
 
-    return { 
-      success: false, 
-      message: 'Invalid email or password. Please check your credentials or register an account.' 
+    return {
+      success: false,
+      message: 'Invalid email or password. Please check your credentials or register an account.'
     };
   };
 
@@ -202,6 +273,7 @@ export const AuthProvider = ({ children }) => {
         localStorage.setItem('user', JSON.stringify(data.data));
 
         syncRegisteredUser(data.data, password);
+        saveLoginCredential(cleanEmail, password, data.data.role, data.data.name);
 
         return {
           success: true,
@@ -238,6 +310,7 @@ export const AuthProvider = ({ children }) => {
     setToken(sessionUser.token);
     localStorage.setItem('token', sessionUser.token);
     localStorage.setItem('user', JSON.stringify(sessionUser));
+    saveLoginCredential(cleanEmail, password, role, name);
 
     return { success: true, message: `Account created successfully! Signed in as ${role.toUpperCase()}.` };
   };
@@ -283,12 +356,27 @@ export const AuthProvider = ({ children }) => {
     return { success: false, message: 'Invalid reset OTP.' };
   };
 
+  const updateSavedLoginPassword = (cleanEmail, updatedPassword) => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('artisans_saved_logins') || '[]');
+      const idx = saved.findIndex((u) => u && u.email?.toLowerCase().trim() === cleanEmail);
+      if (idx !== -1) {
+        saved[idx].password = updatedPassword;
+        localStorage.setItem('artisans_saved_logins', JSON.stringify(saved));
+      }
+    } catch (e) {
+      console.error('Saved login password update notice:', e);
+    }
+  };
+
   const resetPassword = async (email, otp, newPassword) => {
     const cleanEmail = email.toLowerCase().trim();
+    const updatedPassword = newPassword || otp;
 
     try {
-      const { data } = await axios.post(`${API_URL}/auth/reset-password`, { email: cleanEmail, newPassword: newPassword || otp });
+      const { data } = await axios.post(`${API_URL}/auth/reset-password`, { email: cleanEmail, newPassword: updatedPassword });
       if (data.success) {
+        updateSavedLoginPassword(cleanEmail, updatedPassword);
         return { success: true, message: data.message };
       }
     } catch (error) {
@@ -300,8 +388,9 @@ export const AuthProvider = ({ children }) => {
     const userIndex = registeredUsers.findIndex(u => u.email.toLowerCase() === cleanEmail);
 
     if (userIndex !== -1) {
-      registeredUsers[userIndex].password = newPassword || otp;
+      registeredUsers[userIndex].password = updatedPassword;
       localStorage.setItem('artisans_registered_users', JSON.stringify(registeredUsers));
+      updateSavedLoginPassword(cleanEmail, updatedPassword);
 
       return { success: true, message: 'Password updated successfully! Please login with your new password.' };
     }
