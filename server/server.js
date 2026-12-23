@@ -5,7 +5,7 @@ const path = require('path');
 const helmet = require('helmet');
 const morgan = require('morgan');
 
-dotenv.config();
+dotenv.config({ path: path.join(__dirname, '.env') });
 
 const connectDB = require('./config/db');
 const authRoutes = require('./routes/authRoutes');
