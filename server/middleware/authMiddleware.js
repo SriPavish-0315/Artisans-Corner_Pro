@@ -35,11 +35,6 @@ const protect = async (req, res, next) => {
       req.user = await User.findById(decoded.id).select('-password');
       
       if (!req.user) {
-        const fallbackUser = await User.findOne();
-        if (fallbackUser) {
-          req.user = fallbackUser;
-          return next();
-        }
         return res.status(401).json({
           success: false,
           message: 'Not authorized, user not found',
@@ -58,17 +53,6 @@ const protect = async (req, res, next) => {
       next();
     } catch (error) {
       console.error('Auth verification notice:', error.message);
-      
-      // Fallback for development/demo mode if JWT expired or demo session active
-      try {
-        const fallbackUser = await User.findOne({ role: 'buyer' }) || await User.findOne();
-        if (fallbackUser) {
-          req.user = fallbackUser;
-          return next();
-        }
-      } catch (dbErr) {
-        console.error('Fallback user lookup error:', dbErr.message);
-      }
 
       res.status(401).json({
         success: false,
