@@ -4,10 +4,12 @@ const cors = require('cors');
 const path = require('path');
 const helmet = require('helmet');
 const morgan = require('morgan');
+const mongoose = require('mongoose');
 
 dotenv.config({ path: path.join(__dirname, '.env') });
 
 const connectDB = require('./config/db');
+const corsOptions = require('./config/corsOptions');
 const authRoutes = require('./routes/authRoutes');
 const storeRoutes = require('./routes/storeRoutes');
 const productRoutes = require('./routes/productRoutes');
@@ -18,7 +20,9 @@ const paymentRoutes = require('./routes/paymentRoutes');
 const uploadRoutes = require('./routes/uploadRoutes');
 const { notFound, errorHandler } = require('./middleware/errorMiddleware');
 
-connectDB();
+connectDB().catch((err) => {
+  console.error('Database startup error:', err.message);
+});
 
 const app = express();
 
@@ -39,28 +43,7 @@ app.use(
   })
 );
 
-const clientUrlClean = process.env.CLIENT_URL ? process.env.CLIENT_URL.trim().replace(/\/+$/, '') : null;
-
-const allowedOrigins = [
-  clientUrlClean,
-  clientUrlClean ? `${clientUrlClean}/` : null,
-  'https://artisans-corner-web.vercel.app',
-  'https://artisans-corner-pro.vercel.app',
-  'https://artisans-corner-project-d55v.vercel.app',
-  'http://localhost:3000',
-  'http://localhost:5000'
-].filter(Boolean);
-
-app.use(cors({
-  origin: function (origin, callback) {
-    if (!origin || allowedOrigins.indexOf(origin) !== -1 || allowedOrigins.indexOf(origin.replace(/\/+$/, '')) !== -1) {
-      callback(null, true);
-    } else {
-      callback(null, true);
-    }
-  },
-  credentials: true
-}));
+app.use(cors(corsOptions));
 // Stripe Webhook requires raw request buffer for signature verification
 app.post('/api/payment/webhook', express.raw({ type: 'application/json' }), require('./controllers/paymentController').handleStripeWebhook);
 
@@ -70,9 +53,11 @@ if (process.env.NODE_ENV !== 'production') {
   app.use(morgan('dev'));
 }
 
-app.get('/health', (req, res) => {
-  res.status(200).json({
-    status: 'UP',
+app.get(['/health', '/api/health'], (req, res) => {
+  const dbConnected = mongoose.connection.readyState === 1;
+  res.status(dbConnected ? 200 : 503).json({
+    status: dbConnected ? 'UP' : 'DEGRADED',
+    database: dbConnected ? 'connected' : 'disconnected',
     timestamp: new Date(),
     service: "Artisan's Corner API Server",
     environment: process.env.NODE_ENV || 'development',
