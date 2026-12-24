@@ -2,10 +2,13 @@ const express = require('express');
 const cors = require('cors');
 const dotenv = require('dotenv');
 const path = require('path');
+const mongoose = require('mongoose');
 
 dotenv.config({ path: path.join(__dirname, '../server/.env') });
 
 const connectDB = require('../server/config/db');
+const corsOptions = require('../server/config/corsOptions');
+const { handleStripeWebhook } = require('../server/controllers/paymentController');
 const authRoutes = require('../server/routes/authRoutes');
 const storeRoutes = require('../server/routes/storeRoutes');
 const productRoutes = require('../server/routes/productRoutes');
@@ -20,6 +23,9 @@ const app = express();
 let dbConnectionPromise = null;
 const ensureDbConnected = async (req, res, next) => {
   try {
+    if (mongoose.connection.readyState === 1) {
+      return next();
+    }
     if (!dbConnectionPromise) {
       dbConnectionPromise = connectDB();
     }
@@ -27,17 +33,40 @@ const ensureDbConnected = async (req, res, next) => {
     next();
   } catch (err) {
     dbConnectionPromise = null;
-    res.status(500).json({ success: false, message: 'Database connection failed.' });
+    res.status(503).json({ success: false, message: 'Database unavailable.' });
   }
 };
 
-app.use(cors({ origin: true, credentials: true }));
+app.use(cors(corsOptions));
+
+// Health endpoint reports service & DB status without failing when DB is unreachable
+app.get('/api/health', async (req, res) => {
+  let dbState = mongoose.connection.readyState;
+  if (dbState !== 1) {
+    try {
+      if (!dbConnectionPromise) {
+        dbConnectionPromise = connectDB();
+      }
+      await dbConnectionPromise;
+      dbState = mongoose.connection.readyState;
+    } catch (err) {
+      dbConnectionPromise = null;
+    }
+  }
+  const dbConnected = dbState === 1;
+  res.status(dbConnected ? 200 : 503).json({
+    status: dbConnected ? 'UP' : 'DEGRADED',
+    database: dbConnected ? 'connected' : 'disconnected',
+    timestamp: new Date(),
+    service: "Artisan's Corner Vercel Serverless API"
+  });
+});
+
+// Stripe Webhook requires raw request body before express.json()
+app.post('/api/payment/webhook', ensureDbConnected, express.raw({ type: 'application/json' }), handleStripeWebhook);
+
 app.use(express.json());
 app.use('/api', ensureDbConnected);
-
-app.get('/api/health', (req, res) => {
-  res.status(200).json({ status: 'UP', timestamp: new Date(), service: "Artisan's Corner Vercel Serverless API" });
-});
 
 app.use('/api/auth', authRoutes);
 app.use('/api/stores', storeRoutes);
