@@ -8,11 +8,29 @@ const sendEmail = require('../utils/sendEmail');
 // @access  Public
 const registerUser = async (req, res) => {
   try {
-    const { name, email, password, role } = req.body;
+    const { name, email, password, role, passcode } = req.body;
     if (!name || !email || !password) {
       return res.status(400).json({
         success: false,
         message: 'Please provide all required fields: name, email address, and password.'
+      });
+    }
+
+    const requestedRole = role && ['buyer', 'seller', 'admin', 'delivery'].includes(role) ? role : 'buyer';
+    const expectedAdminPasscode = process.env.ADMIN_PASSCODE || 'shop_@';
+    const expectedDeliveryPasscode = process.env.DELIVERY_PASSCODE || 'delivery_@';
+
+    if (requestedRole === 'admin' && passcode !== expectedAdminPasscode) {
+      return res.status(403).json({
+        success: false,
+        message: 'Invalid Admin Security Code! Admin passcode is required.'
+      });
+    }
+
+    if (requestedRole === 'delivery' && passcode !== expectedDeliveryPasscode) {
+      return res.status(403).json({
+        success: false,
+        message: 'Invalid Delivery Passcode! Delivery partner passcode is required.'
       });
     }
 
@@ -31,7 +49,7 @@ const registerUser = async (req, res) => {
       name: name.trim(),
       email: cleanEmail,
       password,
-      role: role && ['buyer', 'seller', 'admin', 'delivery'].includes(role) ? role : 'buyer',
+      role: requestedRole,
       isEmailVerified: true
     });
 
@@ -241,11 +259,11 @@ const verifyResetOtp = async (req, res) => {
 // @access  Public
 const resetPasswordWithOtp = async (req, res) => {
   try {
-    const { email, newPassword } = req.body;
-    if (!email || !newPassword || newPassword.length < 6) {
+    const { email, otp, newPassword } = req.body;
+    if (!email || !otp || !newPassword || newPassword.length < 6) {
       return res.status(400).json({
         success: false,
-        message: 'Please provide a valid email and a new password of at least 6 characters.'
+        message: 'Please provide a valid email, 6-digit OTP code, and a new password of at least 6 characters.'
       });
     }
     const cleanEmail = email.toLowerCase().trim();
@@ -256,6 +274,21 @@ const resetPasswordWithOtp = async (req, res) => {
       return res.status(404).json({
         success: false,
         message: 'No registered account found with this email address. Please check your email or sign up.'
+      });
+    }
+
+    if (!user.resetOtp || !user.resetOtpExpires || new Date(user.resetOtpExpires) < new Date()) {
+      return res.status(400).json({
+        success: false,
+        message: 'Password reset OTP has expired or was not requested. Please request a new OTP.'
+      });
+    }
+
+    const hashedSubmit = crypto.createHash('sha256').update(otp.toString().trim()).digest('hex');
+    if (user.resetOtp !== hashedSubmit) {
+      return res.status(400).json({
+        success: false,
+        message: 'Incorrect OTP code! Please enter the valid 6-digit OTP.'
       });
     }
 
