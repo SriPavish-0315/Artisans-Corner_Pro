@@ -116,6 +116,15 @@ const StandardStripeCheckoutForm = ({ clientSecret, address, setAddress, handleI
         if (orderRes.data?.data?._id) {
           finalOrderId = orderRes.data.data._id;
           newOrderObj._id = finalOrderId;
+
+          await axios.post(
+            `${API_URL}/orders/verify-stripe-payment`,
+            {
+              paymentIntentId: paymentIntent.id,
+              orderId: finalOrderId
+            },
+            config
+          );
         }
       } catch (err) {
         console.warn('Backend order post failed, saving to localStorage:', err);
