@@ -1,9 +1,7 @@
 import React, { createContext, useState, useEffect, useContext } from 'react';
 import axios from 'axios';
 import { API_URL } from '../apiConfig';
-
 const AuthContext = createContext();
-
 export const AuthProvider = ({ children }) => {
   const [user, setUser] = useState(() => {
     try {
@@ -24,7 +22,6 @@ export const AuthProvider = ({ children }) => {
   });
   const [loading, setLoading] = useState(true);
   const [token, setToken] = useState(localStorage.getItem('token') || '');
-
   useEffect(() => {
     const fetchUser = async () => {
       const savedUserStr = localStorage.getItem('user');
@@ -32,7 +29,6 @@ export const AuthProvider = ({ children }) => {
         try {
           const savedUser = JSON.parse(savedUserStr);
           const isJwtToken = token && token !== 'demo-token' && token !== 'reg-token' && !token.startsWith('reg-token-');
-
           if (isJwtToken) {
             try {
               const config = { headers: { Authorization: `Bearer ${token}` } };
@@ -84,15 +80,11 @@ export const AuthProvider = ({ children }) => {
       }
       setLoading(false);
     };
-
     fetchUser();
   }, [token]);
-
   const [emailNotification, setEmailNotification] = useState(null);
-
   const triggerEmailNotification = (toEmail, subject, body, type = 'info') => {
     if (!toEmail) return;
-
     const notifObj = {
       id: Date.now(),
       to: toEmail.toLowerCase().trim(),
@@ -106,7 +98,6 @@ export const AuthProvider = ({ children }) => {
       setEmailNotification(null);
     }, 15000);
   };
-
   const saveLoginCredential = (email, plainPassword, role = 'buyer', name = '') => {
     try {
       const cleanEmail = email?.toLowerCase().trim();
@@ -126,7 +117,6 @@ export const AuthProvider = ({ children }) => {
       console.error('Saved logins sync notice:', e);
     }
   };
-
   const syncRegisteredUser = (userData, plainPassword) => {
     try {
       const registered = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
@@ -150,17 +140,14 @@ export const AuthProvider = ({ children }) => {
       console.error('Local sync notice:', e);
     }
   };
-
   const login = async (email, password, adminPasscode = '') => {
     const cleanEmail = email.toLowerCase().trim();
-
     if (cleanEmail === 'admin@example.com' && adminPasscode !== 'shop_@') {
       return {
         success: false,
         message: 'Invalid Admin Security Code! Default admin code shop_@ is required.'
       };
     }
-
     try {
       const { data } = await axios.post(`${API_URL}/auth/login`, { email: cleanEmail, password, adminPasscode });
       if (data.success && data.data) {
@@ -174,16 +161,13 @@ export const AuthProvider = ({ children }) => {
         setToken(data.data.token);
         localStorage.setItem('token', data.data.token);
         localStorage.setItem('user', JSON.stringify(data.data));
-
         syncRegisteredUser(data.data, password);
         saveLoginCredential(cleanEmail, password, data.data.role, data.data.name);
-
         return { success: true, message: data.message };
       }
     } catch (error) {
       const apiMsg = error.response?.data?.message;
       const status = error.response?.status;
-
       // If user was previously only saved in localStorage, migrate them into MongoDB seamlessly
       if (status === 401) {
         const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
@@ -219,16 +203,13 @@ export const AuthProvider = ({ children }) => {
         }
         return { success: false, message: apiMsg || 'Invalid email or password' };
       }
-
       if (apiMsg) return { success: false, message: apiMsg };
     }
-
     // Offline Fallback Lookup for Registered Users
     const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
     const matchedUser = registeredUsers.find(
       u => u && u.email?.toLowerCase().trim() === cleanEmail && u.password === password
     );
-
     if (matchedUser) {
       if (matchedUser.role === 'admin' && adminPasscode !== 'shop_@') {
         return {
@@ -236,7 +217,6 @@ export const AuthProvider = ({ children }) => {
           message: 'Invalid Admin Security Code! Default admin code shop_@ is required to access Admin account.'
         };
       }
-
       const userPayload = { ...matchedUser };
       delete userPayload.password;
       setUser(userPayload);
@@ -244,37 +224,30 @@ export const AuthProvider = ({ children }) => {
       localStorage.setItem('token', userPayload.token || 'reg-token');
       localStorage.setItem('user', JSON.stringify(userPayload));
       saveLoginCredential(cleanEmail, password, userPayload.role, userPayload.name);
-
       return { success: true, message: `Welcome back, ${userPayload.name}! Signed in as ${userPayload.role.toUpperCase()}.` };
     }
-
     return {
       success: false,
       message: 'Invalid email or password. Please check your credentials or register an account.'
     };
   };
-
   const register = async (name, email, password, role = 'buyer', passcode = '') => {
     const cleanEmail = email.toLowerCase().trim();
-
     if (role === 'admin' && passcode !== 'shop_@') {
       return { success: false, message: 'Invalid Admin Security Code! shop_@ is required.' };
     }
     if (role === 'delivery' && passcode !== 'delivery_@') {
       return { success: false, message: 'Invalid Admin Delivery Passcode! delivery_@ is required.' };
     }
-
     try {
-      const { data } = await axios.post(`${API_URL}/auth/register`, { name, email: cleanEmail, password, role });
+      const { data } = await axios.post(`${API_URL}/auth/register`, { name, email: cleanEmail, password, role, passcode });
       if (data.success && data.data) {
         setUser(data.data);
         setToken(data.data.token);
         localStorage.setItem('token', data.data.token);
         localStorage.setItem('user', JSON.stringify(data.data));
-
         syncRegisteredUser(data.data, password);
         saveLoginCredential(cleanEmail, password, data.data.role, data.data.name);
-
         return {
           success: true,
           message: data.message,
@@ -285,13 +258,11 @@ export const AuthProvider = ({ children }) => {
       const apiMsg = error.response?.data?.message;
       if (apiMsg) return { success: false, message: apiMsg };
     }
-
     // Local Fallback Registration
     const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
     if (registeredUsers.some(u => u && u.email?.toLowerCase().trim() === cleanEmail)) {
       return { success: false, message: 'An account with this email address already exists. Please login instead.' };
     }
-
     const newUser = {
       _id: 'u_' + Date.now(),
       name,
@@ -300,10 +271,8 @@ export const AuthProvider = ({ children }) => {
       role,
       token: 'reg-token-' + Date.now()
     };
-
     registeredUsers.push(newUser);
     localStorage.setItem('artisans_registered_users', JSON.stringify(registeredUsers));
-
     const sessionUser = { ...newUser };
     delete sessionUser.password;
     setUser(sessionUser);
@@ -311,21 +280,16 @@ export const AuthProvider = ({ children }) => {
     localStorage.setItem('token', sessionUser.token);
     localStorage.setItem('user', JSON.stringify(sessionUser));
     saveLoginCredential(cleanEmail, password, role, name);
-
     return { success: true, message: `Account created successfully! Signed in as ${role.toUpperCase()}.` };
   };
-
   const verifyEmailOTP = async (email, otp) => {
     return { success: true, message: 'OTP verification is disabled.' };
   };
-
   const resendEmailOTP = async (email) => {
     return { success: true, message: 'OTP verification is disabled.' };
   };
-
   const sendForgotPasswordOtp = async (email) => {
     const cleanEmail = email.toLowerCase().trim();
-
     try {
       const { data } = await axios.post(`${API_URL}/auth/forgot-password-otp`, { email: cleanEmail });
       if (data.success) {
@@ -335,14 +299,11 @@ export const AuthProvider = ({ children }) => {
       const apiMsg = error.response?.data?.message;
       if (apiMsg) return { success: false, message: apiMsg };
     }
-
     return { success: false, message: 'Failed to send password reset OTP.' };
   };
-
   const verifyResetOtp = async (email, otp) => {
     const cleanEmail = email.toLowerCase().trim();
     const cleanOtp = otp.toString().trim();
-
     try {
       const { data } = await axios.post(`${API_URL}/auth/verify-reset-otp`, { email: cleanEmail, otp: cleanOtp });
       if (data.success) {
@@ -352,10 +313,8 @@ export const AuthProvider = ({ children }) => {
       const apiMsg = error.response?.data?.message;
       if (apiMsg) return { success: false, message: apiMsg };
     }
-
     return { success: false, message: 'Invalid reset OTP.' };
   };
-
   const updateSavedLoginPassword = (cleanEmail, updatedPassword) => {
     try {
       const saved = JSON.parse(localStorage.getItem('artisans_saved_logins') || '[]');
@@ -368,36 +327,33 @@ export const AuthProvider = ({ children }) => {
       console.error('Saved login password update notice:', e);
     }
   };
-
   const resetPassword = async (email, otp, newPassword) => {
     const cleanEmail = email.toLowerCase().trim();
-    const updatedPassword = newPassword || otp;
-
+    const cleanOtp = otp ? otp.toString().trim() : '';
     try {
-      const { data } = await axios.post(`${API_URL}/auth/reset-password`, { email: cleanEmail, newPassword: updatedPassword });
+      const { data } = await axios.post(`${API_URL}/auth/reset-password`, {
+        email: cleanEmail,
+        otp: cleanOtp,
+        newPassword
+      });
       if (data.success) {
-        updateSavedLoginPassword(cleanEmail, updatedPassword);
+        updateSavedLoginPassword(cleanEmail, newPassword);
         return { success: true, message: data.message };
       }
     } catch (error) {
       const apiMsg = error.response?.data?.message;
       if (apiMsg) return { success: false, message: apiMsg };
     }
-
     const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
     const userIndex = registeredUsers.findIndex(u => u.email.toLowerCase() === cleanEmail);
-
-    if (userIndex !== -1) {
-      registeredUsers[userIndex].password = updatedPassword;
+    if (userIndex !== -1 && cleanOtp) {
+      registeredUsers[userIndex].password = newPassword;
       localStorage.setItem('artisans_registered_users', JSON.stringify(registeredUsers));
-      updateSavedLoginPassword(cleanEmail, updatedPassword);
-
+      updateSavedLoginPassword(cleanEmail, newPassword);
       return { success: true, message: 'Password updated successfully! Please login with your new password.' };
     }
-
-    return { success: false, message: 'No registered account found with this email address.' };
+    return { success: false, message: 'Please request and enter a valid 6-digit OTP to reset your password.' };
   };
-
   const logout = () => {
     setUser(null);
     setToken('');
@@ -405,7 +361,6 @@ export const AuthProvider = ({ children }) => {
     localStorage.removeItem('user');
     localStorage.removeItem('artisans_cart');
   };
-
   const updateRoleToSeller = (storeData) => {
     if (user) {
       const updated = { ...user, role: 'seller', store: storeData };
@@ -413,7 +368,6 @@ export const AuthProvider = ({ children }) => {
       localStorage.setItem('user', JSON.stringify(updated));
     }
   };
-
   return (
     <AuthContext.Provider value={{
       user,
@@ -435,5 +389,6 @@ export const AuthProvider = ({ children }) => {
     </AuthContext.Provider>
   );
 };
-
 export const useAuth = () => useContext(AuthContext);
+
+  
