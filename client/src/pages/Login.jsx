@@ -1,434 +1,394 @@
-import React, { useState, useEffect, useRef } from 'react';
-import { Link, useNavigate } from 'react-router-dom';
-import { useAuth } from '../context/AuthContext';
-
-const SAVED_LOGINS_KEY = 'artisans_saved_logins';
-
-const readSavedLogins = () => {
-  try {
-    const raw = JSON.parse(localStorage.getItem(SAVED_LOGINS_KEY) || '[]');
-    return Array.isArray(raw) ? raw.filter((u) => u && u.email) : [];
-  } catch (e) {
-    return [];
-  }
-};
-
-const Login = () => {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [adminPasscode, setAdminPasscode] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [showAdminPasscode, setShowAdminPasscode] = useState(false);
-  const [selectedRole, setSelectedRole] = useState('buyer');
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-
-  // Saved accounts dropdown (only populated after user has logged in before)
-  const [savedLogins, setSavedLogins] = useState(() => readSavedLogins());
-  const [showSavedDropdown, setShowSavedDropdown] = useState(false);
-  const emailWrapperRef = useRef(null);
-
-  // Forgot Password Modal State (Direct Reset, No OTP)
-  const [showForgotModal, setShowForgotModal] = useState(false);
-  const [forgotEmail, setForgotEmail] = useState('');
-  const [newPassword, setNewPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
-  const [forgotError, setForgotError] = useState('');
-  const [forgotSuccess, setForgotSuccess] = useState('');
-  const [forgotLoading, setForgotLoading] = useState(false);
-
-  const { login, resetPassword } = useAuth();
-  const navigate = useNavigate();
-
-  useEffect(() => {
-    const handleOutsideClick = (e) => {
-      if (emailWrapperRef.current && !emailWrapperRef.current.contains(e.target)) {
-        setShowSavedDropdown(false);
+import React, { createContext, useState, useEffect, useContext } from 'react';
+import axios from 'axios';
+import { API_URL } from '../apiConfig';
+const AuthContext = createContext();
+export const AuthProvider = ({ children }) => {
+  const [user, setUser] = useState(() => {
+    try {
+      const savedStr = localStorage.getItem('user');
+      if (!savedStr) return null;
+      const savedUser = JSON.parse(savedStr);
+      const registered = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
+      const match = registered.find(u => u.email?.toLowerCase().trim() === savedUser?.email?.toLowerCase().trim());
+      if (match) {
+        const clean = { ...match };
+        delete clean.password;
+        return clean;
       }
-    };
-    document.addEventListener('mousedown', handleOutsideClick);
-    return () => document.removeEventListener('mousedown', handleOutsideClick);
-  }, []);
-
-  const isAdminMode = selectedRole === 'admin' || email.toLowerCase().trim() === 'admin@example.com';
-
-  const handleSelectSavedAccount = (account) => {
-    setEmail(account.email);
-    setPassword(account.password || '');
-    setSelectedRole(account.role || 'buyer');
-    if (account.role === 'admin') {
-      setAdminPasscode('shop_@');
-    } else {
-      setAdminPasscode('');
+      return savedUser;
+    } catch (e) {
+      return null;
     }
-    setError('');
-    setShowSavedDropdown(false);
-  };
-
-  const handleRemoveSavedAccount = (e, targetEmail) => {
-    e.stopPropagation();
-    const updated = savedLogins.filter(
-      (u) => u.email?.toLowerCase().trim() !== targetEmail.toLowerCase().trim()
-    );
-    setSavedLogins(updated);
-    localStorage.setItem(SAVED_LOGINS_KEY, JSON.stringify(updated));
-    if (updated.length === 0) {
-      setShowSavedDropdown(false);
-    }
-  };
-
-  const filteredSavedLogins = savedLogins.filter((u) => {
-    const q = email.trim().toLowerCase();
-    if (!q) return true;
-    const exactMatch = savedLogins.some((item) => item.email.toLowerCase() === q);
-    if (exactMatch) return true;
-    return u.email.toLowerCase().includes(q);
   });
-
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    setError('');
-
-    if (isAdminMode && adminPasscode !== 'shop_@') {
-      setError('Invalid Admin Security Code! Default admin passcode shop_@ is required.');
-      return;
-    }
-
-    setLoading(true);
-
-    const res = await login(email, password, adminPasscode);
-    setLoading(false);
-
-    if (res.success) {
-      setSavedLogins(readSavedLogins());
-      setShowSavedDropdown(false);
-      const storedUser = JSON.parse(localStorage.getItem('user') || '{}');
-      if (storedUser.role === 'admin') {
-        navigate('/admin/dashboard');
-      } else if (storedUser.role === 'seller') {
-        navigate('/seller/dashboard');
+  const [loading, setLoading] = useState(true);
+  const [token, setToken] = useState(localStorage.getItem('token') || '');
+  useEffect(() => {
+    const fetchUser = async () => {
+      const savedUserStr = localStorage.getItem('user');
+      if (savedUserStr) {
+        try {
+          const savedUser = JSON.parse(savedUserStr);
+          const isJwtToken = token && token !== 'demo-token' && token !== 'reg-token' && !token.startsWith('reg-token-');
+          if (isJwtToken) {
+            try {
+              const config = { headers: { Authorization: `Bearer ${token}` } };
+              const { data } = await axios.get(`${API_URL}/auth/profile`, config);
+              if (data.success && data.data && data.data.email) {
+                setUser(data.data);
+                localStorage.setItem('user', JSON.stringify(data.data));
+              } else {
+                setUser(null);
+                setToken('');
+                localStorage.removeItem('user');
+                localStorage.removeItem('token');
+                localStorage.removeItem('artisans_cart');
+              }
+            } catch (err) {
+              if (err.response && (err.response.status === 401 || err.response.status === 403)) {
+                setUser(null);
+                setToken('');
+                localStorage.removeItem('user');
+                localStorage.removeItem('token');
+                localStorage.removeItem('artisans_cart');
+              } else {
+                setUser(savedUser);
+              }
+            }
+          } else {
+            const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
+            const matchedUser = registeredUsers.find(
+              u => u && u.email?.toLowerCase().trim() === savedUser?.email?.toLowerCase().trim()
+            );
+            if (matchedUser) {
+              const cleanUser = { ...matchedUser };
+              delete cleanUser.password;
+              setUser(cleanUser);
+              localStorage.setItem('user', JSON.stringify(cleanUser));
+            } else {
+              setUser(savedUser);
+            }
+          }
+        } catch (e) {
+          setUser(null);
+          setToken('');
+          localStorage.removeItem('user');
+          localStorage.removeItem('token');
+          localStorage.removeItem('artisans_cart');
+        }
       } else {
-        navigate('/');
+        setUser(null);
       }
-    } else {
-      setError(res.message);
+      setLoading(false);
+    };
+    fetchUser();
+  }, [token]);
+  const [emailNotification, setEmailNotification] = useState(null);
+  const triggerEmailNotification = (toEmail, subject, body, type = 'info') => {
+    if (!toEmail) return;
+    const notifObj = {
+      id: Date.now(),
+      to: toEmail.toLowerCase().trim(),
+      subject,
+      body,
+      type,
+      timestamp: new Date().toLocaleTimeString()
+    };
+    setEmailNotification(notifObj);
+    setTimeout(() => {
+      setEmailNotification(null);
+    }, 15000);
+  };
+  const saveLoginCredential = (email, plainPassword, role = 'buyer', name = '') => {
+    try {
+      const cleanEmail = email?.toLowerCase().trim();
+      if (!cleanEmail || !plainPassword) return;
+      const saved = JSON.parse(localStorage.getItem('artisans_saved_logins') || '[]');
+      const filtered = saved.filter(
+        (u) => u && u.email?.toLowerCase().trim() !== cleanEmail
+      );
+      filtered.unshift({
+        email: cleanEmail,
+        password: plainPassword,
+        role,
+        name
+      });
+      localStorage.setItem('artisans_saved_logins', JSON.stringify(filtered));
+    } catch (e) {
+      console.error('Saved logins sync notice:', e);
     }
   };
-
-  // Direct Password Reset Handler (OTP Disabled)
-  const handleResetPassword = async (e) => {
-    e.preventDefault();
-    setForgotError('');
-    setForgotSuccess('');
-
-    if (!forgotEmail) {
-      setForgotError('Please enter your registered email address.');
-      return;
-    }
-
-    if (newPassword.length < 6) {
-      setForgotError('New password must be at least 6 characters long.');
-      return;
-    }
-
-    if (newPassword !== confirmPassword) {
-      setForgotError('Passwords do not match! Please check your input.');
-      return;
-    }
-
-    setForgotLoading(true);
-    const res = await resetPassword(forgotEmail, '', newPassword);
-    setForgotLoading(false);
-
-    if (res.success) {
-      setForgotSuccess('Password updated successfully! You can now log in with your new password.');
-      setEmail(forgotEmail);
-      setPassword(newPassword);
-      setSavedLogins(readSavedLogins());
-      setTimeout(() => {
-        setShowForgotModal(false);
-        setForgotEmail('');
-        setNewPassword('');
-        setConfirmPassword('');
-        setForgotSuccess('');
-      }, 2000);
-    } else {
-      setForgotError(res.message || 'Failed to reset password. Please check your email address.');
+  const syncRegisteredUser = (userData, plainPassword) => {
+    try {
+      const registered = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
+      const cleanEmail = userData.email.toLowerCase().trim();
+      const existingIdx = registered.findIndex(u => u && u.email?.toLowerCase().trim() === cleanEmail);
+      const userItem = {
+        _id: userData._id || 'u_' + Date.now(),
+        name: userData.name,
+        email: cleanEmail,
+        password: plainPassword,
+        role: userData.role || 'buyer',
+        token: userData.token || 'reg-token'
+      };
+      if (existingIdx !== -1) {
+        registered[existingIdx] = { ...registered[existingIdx], ...userItem };
+      } else {
+        registered.push(userItem);
+      }
+      localStorage.setItem('artisans_registered_users', JSON.stringify(registered));
+    } catch (e) {
+      console.error('Local sync notice:', e);
     }
   };
-
+  const login = async (email, password, adminPasscode = '') => {
+    const cleanEmail = email.toLowerCase().trim();
+    if (cleanEmail === 'admin@example.com' && adminPasscode !== 'shop_@') {
+      return {
+        success: false,
+        message: 'Invalid Admin Security Code! Default admin code shop_@ is required.'
+      };
+    }
+    try {
+      const { data } = await axios.post(`${API_URL}/auth/login`, { email: cleanEmail, password, adminPasscode });
+      if (data.success && data.data) {
+        if (data.data.role === 'admin' && adminPasscode !== 'shop_@') {
+          return {
+            success: false,
+            message: 'Invalid Admin Security Code! Default admin code shop_@ is required.'
+          };
+        }
+        setUser(data.data);
+        setToken(data.data.token);
+        localStorage.setItem('token', data.data.token);
+        localStorage.setItem('user', JSON.stringify(data.data));
+        syncRegisteredUser(data.data, password);
+        saveLoginCredential(cleanEmail, password, data.data.role, data.data.name);
+        return { success: true, message: data.message };
+      }
+    } catch (error) {
+      const apiMsg = error.response?.data?.message;
+      const status = error.response?.status;
+      // If user was previously only saved in localStorage, migrate them into MongoDB seamlessly
+      if (status === 401) {
+        const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
+        const matchedLocal = registeredUsers.find(
+          u => u && u.email?.toLowerCase().trim() === cleanEmail && u.password === password
+        );
+        if (matchedLocal) {
+          if (matchedLocal.role === 'admin' && adminPasscode !== 'shop_@') {
+            return {
+              success: false,
+              message: 'Invalid Admin Security Code! Default admin code shop_@ is required to access Admin account.'
+            };
+          }
+          try {
+            const regRes = await axios.post(`${API_URL}/auth/register`, {
+              name: matchedLocal.name || cleanEmail.split('@')[0],
+              email: cleanEmail,
+              password,
+              role: matchedLocal.role || 'buyer'
+            });
+            if (regRes.data?.success && regRes.data?.data) {
+              setUser(regRes.data.data);
+              setToken(regRes.data.data.token);
+              localStorage.setItem('token', regRes.data.data.token);
+              localStorage.setItem('user', JSON.stringify(regRes.data.data));
+              syncRegisteredUser(regRes.data.data, password);
+              saveLoginCredential(cleanEmail, password, regRes.data.data.role, regRes.data.data.name);
+              return { success: true, message: `Welcome back, ${regRes.data.data.name}!` };
+            }
+          } catch (syncErr) {
+            // Email already exists in MongoDB with a different password -> reject with original 401 message
+          }
+        }
+        return { success: false, message: apiMsg || 'Invalid email or password' };
+      }
+      if (apiMsg) return { success: false, message: apiMsg };
+    }
+    // Offline Fallback Lookup for Registered Users
+    const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
+    const matchedUser = registeredUsers.find(
+      u => u && u.email?.toLowerCase().trim() === cleanEmail && u.password === password
+    );
+    if (matchedUser) {
+      if (matchedUser.role === 'admin' && adminPasscode !== 'shop_@') {
+        return {
+          success: false,
+          message: 'Invalid Admin Security Code! Default admin code shop_@ is required to access Admin account.'
+        };
+      }
+      const userPayload = { ...matchedUser };
+      delete userPayload.password;
+      setUser(userPayload);
+      setToken(userPayload.token || 'reg-token');
+      localStorage.setItem('token', userPayload.token || 'reg-token');
+      localStorage.setItem('user', JSON.stringify(userPayload));
+      saveLoginCredential(cleanEmail, password, userPayload.role, userPayload.name);
+      return { success: true, message: `Welcome back, ${userPayload.name}! Signed in as ${userPayload.role.toUpperCase()}.` };
+    }
+    return {
+      success: false,
+      message: 'Invalid email or password. Please check your credentials or register an account.'
+    };
+  };
+  const register = async (name, email, password, role = 'buyer', passcode = '') => {
+    const cleanEmail = email.toLowerCase().trim();
+    if (role === 'admin' && passcode !== 'shop_@') {
+      return { success: false, message: 'Invalid Admin Security Code! shop_@ is required.' };
+    }
+    if (role === 'delivery' && passcode !== 'delivery_@') {
+      return { success: false, message: 'Invalid Admin Delivery Passcode! delivery_@ is required.' };
+    }
+    try {
+      const { data } = await axios.post(`${API_URL}/auth/register`, { name, email: cleanEmail, password, role, passcode });
+      if (data.success && data.data) {
+        setUser(data.data);
+        setToken(data.data.token);
+        localStorage.setItem('token', data.data.token);
+        localStorage.setItem('user', JSON.stringify(data.data));
+        syncRegisteredUser(data.data, password);
+        saveLoginCredential(cleanEmail, password, data.data.role, data.data.name);
+        return {
+          success: true,
+          message: data.message,
+          data: data.data
+        };
+      }
+    } catch (error) {
+      const apiMsg = error.response?.data?.message;
+      if (apiMsg) return { success: false, message: apiMsg };
+    }
+    // Local Fallback Registration
+    const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
+    if (registeredUsers.some(u => u && u.email?.toLowerCase().trim() === cleanEmail)) {
+      return { success: false, message: 'An account with this email address already exists. Please login instead.' };
+    }
+    const newUser = {
+      _id: 'u_' + Date.now(),
+      name,
+      email: cleanEmail,
+      password,
+      role,
+      token: 'reg-token-' + Date.now()
+    };
+    registeredUsers.push(newUser);
+    localStorage.setItem('artisans_registered_users', JSON.stringify(registeredUsers));
+    const sessionUser = { ...newUser };
+    delete sessionUser.password;
+    setUser(sessionUser);
+    setToken(sessionUser.token);
+    localStorage.setItem('token', sessionUser.token);
+    localStorage.setItem('user', JSON.stringify(sessionUser));
+    saveLoginCredential(cleanEmail, password, role, name);
+    return { success: true, message: `Account created successfully! Signed in as ${role.toUpperCase()}.` };
+  };
+  const verifyEmailOTP = async (email, otp) => {
+    return { success: true, message: 'OTP verification is disabled.' };
+  };
+  const resendEmailOTP = async (email) => {
+    return { success: true, message: 'OTP verification is disabled.' };
+  };
+  const sendForgotPasswordOtp = async (email) => {
+    const cleanEmail = email.toLowerCase().trim();
+    try {
+      const { data } = await axios.post(`${API_URL}/auth/forgot-password-otp`, { email: cleanEmail });
+      if (data.success) {
+        return { success: true, message: data.message };
+      }
+    } catch (error) {
+      const apiMsg = error.response?.data?.message;
+      if (apiMsg) return { success: false, message: apiMsg };
+    }
+    return { success: false, message: 'Failed to send password reset OTP.' };
+  };
+  const verifyResetOtp = async (email, otp) => {
+    const cleanEmail = email.toLowerCase().trim();
+    const cleanOtp = otp.toString().trim();
+    try {
+      const { data } = await axios.post(`${API_URL}/auth/verify-reset-otp`, { email: cleanEmail, otp: cleanOtp });
+      if (data.success) {
+        return { success: true, message: data.message };
+      }
+    } catch (error) {
+      const apiMsg = error.response?.data?.message;
+      if (apiMsg) return { success: false, message: apiMsg };
+    }
+    return { success: false, message: 'Invalid reset OTP.' };
+  };
+  const updateSavedLoginPassword = (cleanEmail, updatedPassword) => {
+    try {
+      const saved = JSON.parse(localStorage.getItem('artisans_saved_logins') || '[]');
+      const idx = saved.findIndex((u) => u && u.email?.toLowerCase().trim() === cleanEmail);
+      if (idx !== -1) {
+        saved[idx].password = updatedPassword;
+        localStorage.setItem('artisans_saved_logins', JSON.stringify(saved));
+      }
+    } catch (e) {
+      console.error('Saved login password update notice:', e);
+    }
+  };
+  const resetPassword = async (email, otp, newPassword) => {
+    const cleanEmail = email.toLowerCase().trim();
+    const cleanOtp = otp ? otp.toString().trim() : '';
+    try {
+      const { data } = await axios.post(`${API_URL}/auth/reset-password`, {
+        email: cleanEmail,
+        otp: cleanOtp,
+        newPassword
+      });
+      if (data.success) {
+        updateSavedLoginPassword(cleanEmail, newPassword);
+        return { success: true, message: data.message };
+      }
+    } catch (error) {
+      const apiMsg = error.response?.data?.message;
+      if (apiMsg) return { success: false, message: apiMsg };
+    }
+    const registeredUsers = JSON.parse(localStorage.getItem('artisans_registered_users') || '[]');
+    const userIndex = registeredUsers.findIndex(u => u.email.toLowerCase() === cleanEmail);
+    if (userIndex !== -1 && cleanOtp) {
+      registeredUsers[userIndex].password = newPassword;
+      localStorage.setItem('artisans_registered_users', JSON.stringify(registeredUsers));
+      updateSavedLoginPassword(cleanEmail, newPassword);
+      return { success: true, message: 'Password updated successfully! Please login with your new password.' };
+    }
+    return { success: false, message: 'Please request and enter a valid 6-digit OTP to reset your password.' };
+  };
+  const logout = () => {
+    setUser(null);
+    setToken('');
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    localStorage.removeItem('artisans_cart');
+  };
+  const updateRoleToSeller = (storeData) => {
+    if (user) {
+      const updated = { ...user, role: 'seller', store: storeData };
+      setUser(updated);
+      localStorage.setItem('user', JSON.stringify(updated));
+    }
+  };
   return (
-    <div className="max-w-md mx-auto px-4 py-12">
-      <div className="bg-white rounded-3xl p-8 border border-amber-100 shadow-xl space-y-6">
-        
-        <div className="text-center space-y-2">
-          <div className="w-12 h-12 bg-amber-800 text-white rounded-2xl flex items-center justify-center mx-auto text-xl font-bold shadow-md">
-            <i className="fa-solid fa-shapes"></i>
-          </div>
-          <h2 className="font-serif-title text-2xl font-bold text-gray-900">Welcome Back</h2>
-          <p className="text-xs text-gray-500">Sign in with your registered account credentials</p>
-        </div>
-
-        {error && <div className="p-3 bg-red-50 text-red-700 rounded-xl text-xs font-semibold">{error}</div>}
-
-        <form onSubmit={handleSubmit} autoComplete="on" className="space-y-4">
-          <div ref={emailWrapperRef} className="relative">
-            <label htmlFor="login-email" className="block text-xs font-bold text-gray-700 mb-1">Email Address</label>
-            <input
-              id="login-email"
-              name="email"
-              type="email"
-              autoComplete="email"
-              required
-              value={email}
-              onFocus={() => {
-                if (savedLogins.length > 0) setShowSavedDropdown(true);
-              }}
-              onClick={() => {
-                if (savedLogins.length > 0) setShowSavedDropdown(true);
-              }}
-              onKeyDown={(e) => {
-                if (e.key === 'Escape') setShowSavedDropdown(false);
-              }}
-              onChange={(e) => {
-                setEmail(e.target.value);
-                if (savedLogins.length > 0) setShowSavedDropdown(true);
-              }}
-              placeholder="name@example.com"
-              className="w-full p-3 bg-amber-50/40 border border-amber-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-800"
-            />
-
-            {showSavedDropdown && filteredSavedLogins.length > 0 && (
-              <div className="absolute left-0 right-0 top-full mt-2 z-40 bg-neutral-900 text-white rounded-2xl shadow-2xl border border-neutral-700 overflow-hidden animate-fadeIn">
-                <div className="max-h-56 overflow-y-auto divide-y divide-neutral-800">
-                  {filteredSavedLogins.map((u) => (
-                    <div
-                      key={u.email}
-                      onClick={() => handleSelectSavedAccount(u)}
-                      className="px-3.5 py-2.5 flex items-center justify-between gap-3 hover:bg-neutral-800 cursor-pointer transition-colors group"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="w-7 h-7 rounded-full bg-neutral-800 group-hover:bg-neutral-700 flex items-center justify-center shrink-0 text-neutral-300 text-xs">
-                          <i className="fa-solid fa-globe"></i>
-                        </div>
-                        <div className="min-w-0">
-                          <p className="text-xs font-semibold text-white truncate">{u.email}</p>
-                          <p className="text-[11px] text-neutral-400 tracking-widest leading-tight">
-                            {'•'.repeat(Math.min(Math.max(u.password?.length || 8, 6), 12))}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={(e) => handleRemoveSavedAccount(e, u.email)}
-                        title="Remove saved account"
-                        className="text-neutral-500 hover:text-red-400 text-xs px-1.5 py-1 rounded transition-colors cursor-pointer"
-                      >
-                        <i className="fa-solid fa-xmark"></i>
-                      </button>
-                    </div>
-                  ))}
-                </div>
-                <div className="px-3.5 py-2 bg-neutral-950/70 border-t border-neutral-800 flex items-center justify-between text-[11px] text-neutral-400">
-                  <span className="flex items-center gap-1.5">
-                    <i className="fa-solid fa-key text-amber-400 text-[10px]"></i>
-                    Saved login credentials
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEmail('');
-                      setPassword('');
-                      setAdminPasscode('');
-                      setSelectedRole('buyer');
-                      setShowSavedDropdown(false);
-                    }}
-                    className="text-amber-400 hover:underline font-semibold cursor-pointer"
-                  >
-                    Use another
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1">
-              <label htmlFor="login-password" className="block text-xs font-bold text-gray-700">Password</label>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowForgotModal(true);
-                  setForgotEmail(email);
-                  setNewPassword('');
-                  setConfirmPassword('');
-                  setForgotError('');
-                  setForgotSuccess('');
-                }}
-                className="text-xs font-bold text-amber-800 hover:underline cursor-pointer"
-              >
-                Forgot Password?
-              </button>
-            </div>
-            <div className="relative flex items-center">
-              <input
-                id="login-password"
-                name="password"
-                type={showPassword ? 'text' : 'password'}
-                autoComplete="current-password"
-                required
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="••••••••"
-                className="w-full p-3 pr-10 bg-amber-50/40 border border-amber-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-800"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword(!showPassword)}
-                className="absolute right-3 text-gray-500 hover:text-amber-900 text-sm focus:outline-none transition-colors cursor-pointer"
-                title={showPassword ? 'Hide Password' : 'Show Password'}
-              >
-                <i className={`fa-solid ${showPassword ? 'fa-eye-slash' : 'fa-eye'}`}></i>
-              </button>
-            </div>
-          </div>
-
-          {isAdminMode && (
-            <div className="bg-purple-50 p-4 rounded-2xl border border-purple-200 space-y-2 animate-fadeIn">
-              <div className="flex items-center justify-between">
-                <label className="block text-xs font-extrabold text-purple-950 flex items-center gap-1.5">
-                  <i className="fa-solid fa-key text-purple-700"></i> Admin Security Passcode *
-                </label>
-                <span className="text-[10px] bg-purple-200 text-purple-900 px-2 py-0.5 rounded-full font-bold">
-                  Code: shop_@
-                </span>
-              </div>
-              <div className="relative flex items-center">
-                <input
-                  type={showAdminPasscode ? 'text' : 'password'}
-                  required
-                  value={adminPasscode}
-                  onChange={(e) => setAdminPasscode(e.target.value)}
-                  placeholder="Enter default code (shop_@)"
-                  className="w-full p-3 pr-10 bg-white border border-purple-300 rounded-xl text-xs font-mono font-bold text-purple-950 focus:outline-none focus:ring-2 focus:ring-purple-700"
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowAdminPasscode(!showAdminPasscode)}
-                  className="absolute right-3 text-purple-700 hover:text-purple-950 text-sm focus:outline-none transition-colors font-bold cursor-pointer"
-                  title={showAdminPasscode ? 'Hide Passcode' : 'Show Passcode'}
-                >
-                  <i className={`fa-solid ${showAdminPasscode ? 'fa-eye-slash' : 'fa-eye'}`}></i>
-                </button>
-              </div>
-              <p className="text-[10px] text-purple-700 font-semibold">
-                Admin authentication required. Default code is <code className="bg-purple-200 px-1 py-0.5 rounded font-bold">shop_@</code>
-              </p>
-            </div>
-          )}
-
-          <button
-            type="submit"
-            disabled={loading}
-            className="w-full py-3.5 bg-amber-800 text-white font-bold text-sm rounded-2xl shadow-lg hover:bg-amber-900 transition-all cursor-pointer"
-          >
-            {loading ? 'Authenticating...' : 'Sign In'}
-          </button>
-        </form>
-
-        <p className="text-center text-xs text-gray-500">
-          Don't have an account? <Link to="/register" className="font-bold text-amber-800 hover:underline">Register here</Link>
-        </p>
-
-      </div>
-
-      {/* DIRECT FORGOT PASSWORD RESET MODAL (NO OTP) */}
-      {showForgotModal && (
-        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
-          <div className="bg-white rounded-3xl p-6 sm:p-8 max-w-md w-full border border-amber-100 shadow-2xl space-y-5 relative animate-fadeIn">
-            
-            <button
-              type="button"
-              onClick={() => setShowForgotModal(false)}
-              className="absolute top-5 right-5 text-gray-400 hover:text-gray-700 text-lg w-8 h-8 rounded-full bg-gray-100 flex items-center justify-center transition-colors cursor-pointer"
-            >
-              <i className="fa-solid fa-xmark"></i>
-            </button>
-
-            <div className="text-center space-y-2">
-              <div className="w-12 h-12 bg-amber-100 text-amber-800 rounded-2xl flex items-center justify-center mx-auto text-xl font-bold border border-amber-200">
-                <i className="fa-solid fa-key text-amber-800"></i>
-              </div>
-              <h3 className="font-serif-title text-xl font-bold text-gray-900">Reset Your Password</h3>
-              <p className="text-xs text-gray-500">
-                Enter your registered email ID and your new password to reset your account credentials directly.
-              </p>
-            </div>
-
-            {forgotError && (
-              <div className="p-3 bg-red-50 text-red-700 rounded-xl text-xs font-bold border border-red-200">
-                {forgotError}
-              </div>
-            )}
-
-            {forgotSuccess && (
-              <div className="p-3 bg-emerald-50 text-emerald-800 rounded-xl text-xs font-bold border border-emerald-200">
-                {forgotSuccess}
-              </div>
-            )}
-
-            <form onSubmit={handleResetPassword} className="space-y-4">
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Registered Email ID</label>
-                <input
-                  type="email"
-                  required
-                  value={forgotEmail}
-                  onChange={(e) => setForgotEmail(e.target.value)}
-                  placeholder="name@example.com"
-                  className="w-full p-3 bg-amber-50/40 border border-amber-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-800"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">New Password</label>
-                <input
-                  type="password"
-                  required
-                  value={newPassword}
-                  onChange={(e) => setNewPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  className="w-full p-3 bg-amber-50/40 border border-amber-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-800"
-                />
-              </div>
-
-              <div>
-                <label className="block text-xs font-bold text-gray-700 mb-1">Confirm New Password</label>
-                <input
-                  type="password"
-                  required
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  placeholder="Re-enter new password"
-                  className="w-full p-3 bg-amber-50/40 border border-amber-200 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-amber-800"
-                />
-              </div>
-
-              <button
-                type="submit"
-                disabled={forgotLoading}
-                className="w-full py-3.5 bg-emerald-800 text-white font-bold text-sm rounded-2xl shadow-lg hover:bg-emerald-900 transition-all cursor-pointer"
-              >
-                {forgotLoading ? 'Updating Password...' : 'Reset & Save New Password'}
-              </button>
-            </form>
-
-          </div>
-        </div>
-      )}
-
-    </div>
+    <AuthContext.Provider value={{
+      user,
+      loading,
+      token,
+      login,
+      register,
+      verifyEmailOTP,
+      resendEmailOTP,
+      sendForgotPasswordOtp,
+      verifyResetOtp,
+      resetPassword,
+      logout,
+      updateRoleToSeller,
+      emailNotification,
+      triggerEmailNotification
+    }}>
+      {children}
+    </AuthContext.Provider>
   );
 };
+export const useAuth = () => useContext(AuthContext);
 
-export default Login;
+  
