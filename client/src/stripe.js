@@ -1,5 +1,9 @@
 import { loadStripe } from '@stripe/stripe-js';
 
-const publishableKey = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY || 'pk_test_51U35zFGwXR2mjixCTI9LW44zSJEROh150zGeUijhZGPTSrV9N1JlEbH3exij4U3nfAlkUXYm7lhCazqBeEbIgeJO00KqcadZvV';
+const publishableKey = import.meta.env.VITE_STRIPE_PUBLISHABLE_KEY?.trim() || '';
 
-export const stripePromise = loadStripe(publishableKey);
+if (!publishableKey) {
+  console.error('VITE_STRIPE_PUBLISHABLE_KEY is not configured in environment variables.');
+}
+
+export const stripePromise = publishableKey ? loadStripe(publishableKey) : null;
