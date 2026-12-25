@@ -19,19 +19,20 @@ const protect = async (req, res, next) => {
         });
       }
 
-      // Support demo session tokens from quick role switcher
-      if (token === 'demo-token' || token.startsWith('demo-') || token.startsWith('token_')) {
-        let demoUser = await User.findOne({ role: 'buyer' });
-        if (!demoUser) {
-          demoUser = await User.findOne();
-        }
-        if (demoUser) {
-          req.user = demoUser;
-          return next();
-        }
+      const jwtSecret = process.env.JWT_SECRET && process.env.JWT_SECRET.trim() !== ''
+        ? process.env.JWT_SECRET.trim()
+        : null;
+
+      if (!jwtSecret) {
+        console.error('JWT_SECRET environment variable is not configured.');
+        return res.status(500).json({
+          success: false,
+          message: 'Authentication service is not configured.',
+          data: null
+        });
       }
 
-      const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret12345');
+      const decoded = jwt.verify(token, jwtSecret);
       req.user = await User.findById(decoded.id).select('-password');
       
       if (!req.user) {
