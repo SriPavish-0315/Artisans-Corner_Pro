@@ -1,8 +1,7 @@
-const mongoose = require('mongoose');
 const getStripe = require('../config/stripe');
 const Order = require('../models/Order');
-const Product = require('../models/Product');
 const Store = require('../models/Store');
+const { calculateTrustedOrderPricing, applyPaidOrderSideEffects } = require('../utils/orderPricing');
 
 // @desc    Create new order
 // @route   POST /api/orders
@@ -11,72 +10,19 @@ const createOrder = async (req, res) => {
   try {
     const { orderItems, shippingAddress, paymentMethod } = req.body;
 
-    if (!orderItems || orderItems.length === 0) {
-      return res.status(400).json({
-        success: false,
-        message: 'No order items provided',
-        data: null
-      });
-    }
-
-    // Server-side validation of products, stock, prices, sellers & stores
-    let itemsPrice = 0;
-    const validatedItems = [];
-
-    for (const item of orderItems) {
-      const prodId = item.product || item._id;
-      let product = null;
-
-      if (prodId && mongoose.Types.ObjectId.isValid(prodId)) {
-        product = await Product.findById(prodId);
-      }
-
-      if (product && product.stock < item.quantity) {
-        return res.status(400).json({
-          success: false,
-          message: `Insufficient stock for product "${product.name}". Available: ${product.stock}`,
-          data: null
-        });
-      }
-
-      const itemPrice = product ? product.price : (parseFloat(item.price) || 10);
-      const itemName = product ? product.name : (item.name || 'Handmade Artisan Item');
-      const itemImage = product ? (product.thumbnail || (product.images && product.images[0])) : (item.image || item.thumbnail || 'https://images.unsplash.com/photo-1579783900882-c0d3dad7b119');
-      const itemSeller = product ? product.seller : (item.seller && mongoose.Types.ObjectId.isValid(item.seller) ? item.seller : (req.user ? req.user._id : new mongoose.Types.ObjectId()));
-      const itemStore = product ? product.store : (item.store && mongoose.Types.ObjectId.isValid(item.store) ? item.store : new mongoose.Types.ObjectId());
-
-      const itemTotal = itemPrice * item.quantity;
-      itemsPrice += itemTotal;
-
-      validatedItems.push({
-        product: product ? product._id : (mongoose.Types.ObjectId.isValid(prodId) ? prodId : new mongoose.Types.ObjectId()),
-        name: itemName,
-        quantity: item.quantity,
-        price: itemPrice,
-        image: itemImage,
-        seller: itemSeller,
-        store: itemStore
-      });
-    }
-
-    // Commission logic: 5% platform fee, 95% seller earnings
-    const platformFee = itemsPrice * 0.05;
-    const sellerEarnings = itemsPrice * 0.95;
-    const shippingPrice = itemsPrice > 100 ? 0 : 10;
-    const taxPrice = itemsPrice * 0.08;
-    const totalPrice = itemsPrice + shippingPrice + taxPrice;
+    const pricing = await calculateTrustedOrderPricing(orderItems, req.user?._id);
 
     const order = new Order({
-      buyer: req.user ? req.user._id : null,
-      orderItems: validatedItems,
+      buyer: req.user._id,
+      orderItems: pricing.validatedItems,
       shippingAddress,
       paymentMethod: paymentMethod || 'Stripe Credit Card',
-      itemsPrice,
-      platformFee,
-      sellerEarnings,
-      shippingPrice,
-      taxPrice,
-      totalPrice,
+      itemsPrice: pricing.itemsPrice,
+      platformFee: pricing.platformFee,
+      sellerEarnings: pricing.sellerEarnings,
+      shippingPrice: pricing.shippingPrice,
+      taxPrice: pricing.taxPrice,
+      totalPrice: pricing.totalPrice,
       orderStatus: 'Pending',
       isPaid: false
     });
@@ -89,7 +35,7 @@ const createOrder = async (req, res) => {
       data: createdOrder
     });
   } catch (error) {
-    res.status(500).json({
+    res.status(error.statusCode || 500).json({
       success: false,
       message: error.message,
       data: null
@@ -103,44 +49,27 @@ const createOrder = async (req, res) => {
 const createStripePaymentIntent = async (req, res) => {
   try {
     const stripe = getStripe();
-    const { amount, currency = 'usd', orderId, items } = req.body;
+    const { currency = 'usd', orderId, items } = req.body;
 
-    let finalTotal = 0;
-
-    if (items && items.length > 0) {
-      let itemsPrice = 0;
-      for (const item of items) {
-        const prodId = item.product || item._id;
-        let itemPrice = parseFloat(item.price) || 0;
-
-        if (prodId && mongoose.Types.ObjectId.isValid(prodId)) {
-          const product = await Product.findById(prodId);
-          if (product && product.price) {
-            itemPrice = product.price;
-          }
-        }
-
-        itemsPrice += itemPrice * (parseInt(item.quantity) || 1);
+    let pricing;
+    if (orderId) {
+      const existingOrder = await Order.findById(orderId);
+      if (!existingOrder) {
+        return res.status(404).json({ success: false, message: 'Order not found.' });
       }
-
-      if (itemsPrice > 0) {
-        const shippingPrice = itemsPrice > 100 ? 0 : 10;
-        const taxPrice = itemsPrice * 0.08;
-        finalTotal = itemsPrice + shippingPrice + taxPrice;
-      } else {
-        finalTotal = parseFloat(amount) || 50;
+      if (existingOrder.buyer.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
+        return res.status(403).json({ success: false, message: 'Not authorized to pay for this order.' });
       }
+      pricing = {
+        totalPrice: existingOrder.totalPrice,
+        platformFee: existingOrder.platformFee,
+        sellerEarnings: existingOrder.sellerEarnings
+      };
     } else {
-      finalTotal = parseFloat(amount) || 50;
+      pricing = await calculateTrustedOrderPricing(items, req.user?._id);
     }
 
-    if (!finalTotal || finalTotal <= 0) {
-      finalTotal = 50;
-    }
-
-    const parsedAmountInCents = Math.round(finalTotal * 100);
-    const platformFee = finalTotal * 0.05;
-    const sellerEarnings = finalTotal * 0.95;
+    const parsedAmountInCents = Math.round(pricing.totalPrice * 100);
 
     const paymentIntent = await stripe.paymentIntents.create({
       amount: parsedAmountInCents,
@@ -148,9 +77,10 @@ const createStripePaymentIntent = async (req, res) => {
       automatic_payment_methods: { enabled: true },
       metadata: {
         orderId: orderId || 'N/A',
-        platformFee: platformFee.toFixed(2),
-        sellerEarnings: sellerEarnings.toFixed(2),
-        userEmail: req.user ? req.user.email : 'guest@example.com'
+        buyerId: String(req.user._id),
+        platformFee: pricing.platformFee.toFixed(2),
+        sellerEarnings: pricing.sellerEarnings.toFixed(2),
+        userEmail: req.user.email
       }
     });
 
@@ -158,16 +88,16 @@ const createStripePaymentIntent = async (req, res) => {
       success: true,
       clientSecret: paymentIntent.client_secret,
       paymentIntentId: paymentIntent.id,
-      amount: finalTotal,
-      platformFee,
-      sellerEarnings
+      amount: pricing.totalPrice,
+      platformFee: pricing.platformFee,
+      sellerEarnings: pricing.sellerEarnings
     });
 
   } catch (error) {
     console.error('Stripe PaymentIntent Creation Error:', error);
-    return res.status(500).json({
+    return res.status(error.statusCode || 500).json({
       success: false,
-      message: 'Failed to create Stripe PaymentIntent. Verify STRIPE_SECRET_KEY in server/.env.',
+      message: error.message || 'Failed to create Stripe PaymentIntent. Verify STRIPE_SECRET_KEY.',
       error: error.message
     });
   }
@@ -181,10 +111,34 @@ const verifyStripePaymentAndConfirmOrder = async (req, res) => {
     const stripe = getStripe();
     const { paymentIntentId, orderId } = req.body;
 
-    if (!paymentIntentId) {
+    if (!paymentIntentId || !orderId) {
       return res.status(400).json({
         success: false,
-        message: 'PaymentIntent ID is required for verification.'
+        message: 'PaymentIntent ID and Order ID are required for verification.'
+      });
+    }
+
+    const order = await Order.findById(orderId);
+
+    if (!order) {
+      return res.status(404).json({
+        success: false,
+        message: 'Order not found in database for verification.'
+      });
+    }
+
+    if (order.buyer.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Not authorized to verify payment for this order.'
+      });
+    }
+
+    if (order.isPaid) {
+      return res.status(200).json({
+        success: true,
+        message: 'Order was already verified and marked as Paid.',
+        data: order
       });
     }
 
@@ -198,25 +152,18 @@ const verifyStripePaymentAndConfirmOrder = async (req, res) => {
       });
     }
 
-    const order = await Order.findById(orderId);
-
-    if (!order) {
-      return res.status(404).json({
+    if (intent.metadata?.buyerId && intent.metadata.buyerId !== String(order.buyer)) {
+      return res.status(403).json({
         success: false,
-        message: 'Order not found in database for verification.'
+        message: 'PaymentIntent does not belong to this buyer.'
       });
     }
 
     const expectedCents = Math.round(order.totalPrice * 100);
     if (intent.amount !== expectedCents) {
-      console.warn(`PaymentIntent amount (${intent.amount}) does not match order amount (${expectedCents})`);
-    }
-
-    if (order.isPaid) {
-      return res.status(200).json({
-        success: true,
-        message: 'Order was already verified and marked as Paid.',
-        data: order
+      return res.status(400).json({
+        success: false,
+        message: `Payment amount mismatch: expected ${expectedCents} cents, got ${intent.amount} cents.`
       });
     }
 
@@ -228,32 +175,11 @@ const verifyStripePaymentAndConfirmOrder = async (req, res) => {
       id: paymentIntentId,
       status: intent.status,
       update_time: new Date().toISOString(),
-      email_address: req.user ? req.user.email : (order.user?.email || 'customer@artisans.com')
+      email_address: req.user.email
     };
 
     const updatedOrder = await order.save();
-
-    // 1. REDUCE PRODUCT STOCK & 2. RECORD 5% COMMISSION AND 95% SELLER EARNINGS
-    for (const item of order.orderItems) {
-      await Product.findByIdAndUpdate(item.product, {
-        $inc: { stock: -item.quantity }
-      });
-
-      const itemGross = item.price * item.quantity;
-      const itemFee = itemGross * 0.05;
-      const itemEarning = itemGross * 0.95;
-
-      if (item.store) {
-        await Store.findByIdAndUpdate(item.store, {
-          $inc: {
-            totalSales: item.quantity,
-            totalRevenue: itemGross,
-            totalEarnings: itemEarning,
-            platformCommissionPaid: itemFee
-          }
-        });
-      }
-    }
+    await applyPaidOrderSideEffects(order);
 
     res.json({
       success: true,
@@ -288,6 +214,18 @@ const getOrderById = async (req, res) => {
       });
     }
 
+    const isBuyer = order.buyer && order.buyer._id.toString() === req.user._id.toString();
+    const isOrderSeller = order.orderItems.some(
+      (item) => item.seller && item.seller._id.toString() === req.user._id.toString()
+    );
+    if (!isBuyer && !isOrderSeller && req.user.role !== 'admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Not authorized to view this order',
+        data: null
+      });
+    }
+
     res.json({
       success: true,
       message: 'Order retrieved successfully',
@@ -302,7 +240,7 @@ const getOrderById = async (req, res) => {
   }
 };
 
-// @desc    Update order to paid (Stripe callback / simulate payment)
+// @desc    Update order to paid (Verified via Stripe PaymentIntent)
 // @route   PUT /api/orders/:id/pay
 // @access  Private
 const updateOrderToPaid = async (req, res) => {
@@ -317,36 +255,62 @@ const updateOrderToPaid = async (req, res) => {
       });
     }
 
+    if (order.buyer.toString() !== req.user._id.toString() && req.user.role !== 'admin') {
+      return res.status(403).json({
+        success: false,
+        message: 'Not authorized to pay for this order',
+        data: null
+      });
+    }
+
+    if (order.isPaid) {
+      return res.json({
+        success: true,
+        message: 'Order is already paid',
+        data: order
+      });
+    }
+
+    const paymentIntentId = req.body.paymentIntentId || req.body.id;
+    if (!paymentIntentId) {
+      return res.status(400).json({
+        success: false,
+        message: 'Stripe paymentIntentId is required to confirm payment',
+        data: null
+      });
+    }
+
+    const stripe = getStripe();
+    const intent = await stripe.paymentIntents.retrieve(paymentIntentId);
+    if (!intent || intent.status !== 'succeeded') {
+      return res.status(400).json({
+        success: false,
+        message: 'Stripe PaymentIntent has not succeeded',
+        data: null
+      });
+    }
+
+    const expectedCents = Math.round(order.totalPrice * 100);
+    if (intent.amount !== expectedCents) {
+      return res.status(400).json({
+        success: false,
+        message: 'Payment amount does not match order total',
+        data: null
+      });
+    }
+
     order.isPaid = true;
     order.paidAt = Date.now();
     order.orderStatus = 'Paid';
     order.paymentResult = {
-      id: req.body.id || `PAY-${Date.now()}`,
-      status: req.body.status || 'COMPLETED',
-      update_time: req.body.update_time || new Date().toISOString(),
-      email_address: req.body.email_address || (req.user ? req.user.email : (order.user?.email || 'customer@artisans.com'))
+      id: paymentIntentId,
+      status: intent.status,
+      update_time: new Date().toISOString(),
+      email_address: req.user.email
     };
 
     const updatedOrder = await order.save();
-
-    for (const item of order.orderItems) {
-      await Product.findByIdAndUpdate(item.product, {
-        $inc: { stock: -item.quantity }
-      });
-
-      const itemGross = item.price * item.quantity;
-      const itemFee = itemGross * 0.05;
-      const itemEarning = itemGross * 0.95;
-
-      await Store.findByIdAndUpdate(item.store, {
-        $inc: {
-          totalSales: item.quantity,
-          totalRevenue: itemGross,
-          totalEarnings: itemEarning,
-          platformCommissionPaid: itemFee
-        }
-      });
-    }
+    await applyPaidOrderSideEffects(order);
 
     res.json({
       success: true,
@@ -386,6 +350,22 @@ const updateOrderStatus = async (req, res) => {
         message: 'Order not found',
         data: null
       });
+    }
+
+    if (req.user.role !== 'admin') {
+      const store = await Store.findOne({ owner: req.user._id });
+      const ownsOrderItem = order.orderItems.some(
+        (item) =>
+          (item.seller && item.seller.toString() === req.user._id.toString()) ||
+          (store && item.store && item.store.toString() === store._id.toString())
+      );
+      if (!ownsOrderItem) {
+        return res.status(403).json({
+          success: false,
+          message: 'Not authorized to update this order status',
+          data: null
+        });
+      }
     }
 
     order.orderStatus = status;
